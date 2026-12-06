@@ -1,236 +1,143 @@
-# 🔥 YT Trend Tracker
+# YT Trend Tracker
 
-> Open-source YouTube Trend Tracker — Track **VPH (Views Per Hour)** across multiple channels and see which videos are going viral right now.
+Track views per hour (VPH) across YouTube channels and rank videos by how fast their views are growing. [Live demo](https://the-ghost-trend.vercel.app/)
 
-**Live Demo:** [https://the-ghost-trend.vercel.app/](https://the-ghost-trend.vercel.app/)
+The NestJS tracker reads YouTube Data API v3 and saves view-count snapshots. The Next.js dashboard reads rankings and history through the tracker's HTTP API when deployed with Compose. See the [project overview in Thai](PROJECT_OVERVIEW.md) for the dashboard features and how VPH is calculated.
 
-![NestJS](https://img.shields.io/badge/NestJS-E0234E?style=flat-square&logo=nestjs&logoColor=white)
-![Next.js](https://img.shields.io/badge/Next.js-000000?style=flat-square&logo=nextdotjs&logoColor=white)
-![Supabase](https://img.shields.io/badge/Supabase-3FCF8E?style=flat-square&logo=supabase&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![pnpm](https://img.shields.io/badge/pnpm-F69220?style=flat-square&logo=pnpm&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
+## Quick start with Docker Compose
 
-## Architecture
+You'll need Docker with Compose v2.20.2 or later and a Google Cloud project with [YouTube Data API v3 enabled and an API key](https://console.cloud.google.com/apis/credentials).
 
-```
-                    ┌─────────────────┐
-                    │  YouTube Data   │
-                    │    API v3       │
-                    └────────┬────────┘
-                             │
-                    ┌────────▼────────┐
-                    │  NestJS Worker  │
-                    │  (Cron: 2hrs)   │
-                    │  Fetch → VPH    │
-                    │  POST /cron/track
-                    └────────┬────────┘
-                             │ Service Role Key (Write)
-                    ┌────────▼────────┐
-                    │    Supabase     │
-                    │   PostgreSQL    │
-                    └────────┬────────┘
-                             │ Anon Key (Read-only)
-                    ┌────────▼────────┐
-                    │  Next.js 16     │
-                    │  Dashboard      │
-                    │  (SSR + ISR)    │
-                    └─────────────────┘
-```
-
-| Component | Role |
-|-----------|------|
-| **NestJS** (`apps/api`) | Cron worker — fetches YouTube stats, records snapshots, calculates VPH & acceleration |
-| **Next.js** (`apps/web`) | Dashboard — displays Leaderboard sorted by VPH with charts |
-| **Supabase** | Managed PostgreSQL with RLS — public read, service_role write |
-
-## Quick Start
-
-### Prerequisites
-
-- **Node.js** ≥ 18
-- **pnpm** ≥ 9
-- A free [Supabase](https://supabase.com) account
-- A [YouTube Data API v3 key](https://console.cloud.google.com/apis/credentials)
-
-### 1. Clone & Install
-
-```bash
+```sh
 git clone https://github.com/krizad/yt-trend-tracker.git
 cd yt-trend-tracker
-pnpm install
-```
-
-### 2. Setup Supabase
-
-1. Create a new project on [supabase.com](https://supabase.com/dashboard)
-2. Go to **SQL Editor** and run **all** migration files from `supabase/migrations/` in order (starting with `001_initial_schema.sql`)
-3. Copy your keys from **Project Settings → API**
-
-### 3. Configure Environment
-
-```bash
 cp .env.example .env
 ```
 
-Fill in your `.env`:
+Set `YOUTUBE_API_KEY` and `TARGET_CHANNEL_IDS` in `.env`. Keep `DATABASE_PROVIDER=sqlite` for the simplest setup. Separate multiple channel handles, channel IDs or URLs with commas.
 
-```env
-SUPABASE_URL="https://your-project.supabase.co"
-SUPABASE_ANON_KEY="eyJ..."
-SUPABASE_SERVICE_ROLE_KEY="eyJ..."
-NEXT_PUBLIC_SUPABASE_URL="https://your-project.supabase.co"
-NEXT_PUBLIC_SUPABASE_ANON_KEY="eyJ..."
-YOUTUBE_API_KEY="AIzaSy..."
-TARGET_CHANNEL_IDS="UCxxxxxx,@handle,https://www.youtube.com/@handle"
-CRON_INTERVAL="0 */2 * * *"
-NEXT_PUBLIC_APP_TITLE="YT Trend Tracker"
-NEXT_PUBLIC_APP_DESCRIPTION="Open-source YouTube trend tracker. See which videos are going viral right now with real-time Views Per Hour (VPH) analytics."
+```dotenv
+YOUTUBE_API_KEY="your-youtube-api-key"
+TARGET_CHANNEL_IDS="@Theghostradio"
+DATABASE_PROVIDER=sqlite
 ```
 
-### 4. Run
+Start the dashboard and tracker.
 
-```bash
-# Start both NestJS and Next.js
+```sh
+docker compose up -d --build
+```
+
+Open **http://localhost:3000** or your server's address on port 3000. Set `WEB_PORT` to change the host port. Compose publishes only the dashboard. Use a reverse proxy for public HTTPS.
+
+SQLite is the default on a fresh install. The tracker creates the tables on first boot and saves the database in the `tracker_data` volume. Stopping or recreating the containers preserves volumes. Keep one tracker instance per database.
+
+### Choose a database
+
+Use the same Compose command after editing `.env`.
+
+| Database | Settings |
+| --- | --- |
+| **SQLite** | `DATABASE_PROVIDER=sqlite` |
+| **PostgreSQL in Compose** | `DATABASE_PROVIDER=postgres`, `COMPOSE_PROFILES=postgres`, and a strong `POSTGRES_PASSWORD`. Compose starts PostgreSQL on its internal network and keeps data in `postgres_data`. |
+| **Existing PostgreSQL server** | `DATABASE_PROVIDER=postgres` and `DATABASE_URL`. Use the connection URL supplied by the database provider, including any required TLS settings. The database must already exist and the login must be able to create the tracker tables and indexes. |
+| **Supabase** | `DATABASE_PROVIDER=supabase`, `SUPABASE_URL`, and `SUPABASE_SERVICE_ROLE_KEY` (secret key or legacy `service_role`). Follow the [Supabase database setup](#set-up-a-supabase-database). |
+
+SQLite and PostgreSQL create their tracker tables on startup. With the bundled PostgreSQL profile, leave `DATABASE_URL` unset so the tracker uses the Compose database.
+
+Each backend has its own history. Changing `DATABASE_PROVIDER` switches the dashboard to that backend's data, and copying existing history is a separate operation. To keep using data from an existing Supabase installation, set `DATABASE_PROVIDER=supabase` and keep the same project credentials. Older configurations with Supabase credentials and no explicit provider continue to select Supabase.
+
+### Check the first tracking run
+
+```sh
+docker compose logs -f tracker
+```
+
+The tracker collects data on boot and then every 2 hours by default. A successful run reports `snapshotsWritten` greater than zero. VPH needs a newer snapshot and one at least 2 hours old, so it can take more than one scheduled run.
+
+```sh
+docker compose exec tracker node -e "fetch('http://localhost:8080/cron/status').then(r => r.json()).then(console.log)"
+```
+
+The latest run result resets when the tracker restarts. The dashboard shows the last saved snapshot time for the videos currently displayed. The tracker `/health` and dashboard `/api/health` URLs check whether the processes answer HTTP.
+
+### Operate and troubleshoot
+
+| Situation | What to do |
+| --- | --- |
+| Check which containers are running | Run `docker compose ps`. |
+| The tracker exits or the dashboard cannot load data | Run `docker compose logs --tail 100 tracker web`. Check the configured database and any missing credentials, then run `docker compose up -d` to apply changes to `.env`. |
+| The tracker reports `failed` or `partial` | Check the tracker logs for YouTube API, channel lookup or database errors. A `partial` run saved some snapshots and encountered an error. |
+| The dashboard has no ranked videos | Check the tracker result, then expand the upload date range or select all channels. The dashboard initially shows the past 7 days of regular videos. |
+| Stop the stack and keep its data | Run `docker compose down`. For the bundled PostgreSQL setup, run `docker compose --profile postgres down` before removing the profile from `.env`. Adding `--volumes` deletes the stack's database volumes. |
+| Apply source or dashboard branding changes | Run `docker compose up -d --build`. |
+
+## Local development
+
+Use Node.js 24 and the pnpm version pinned in [package.json](package.json). Copy `.env.example` to `.env` and set the YouTube key and target channels.
+
+```sh
+pnpm install --frozen-lockfile
 pnpm dev
-
-# Or run individually:
-pnpm dev:api   # NestJS on port 8080
-pnpm dev:web   # Next.js on port 3000
 ```
 
-## Project Structure
+The dashboard listens on port 3000 and the tracker on port 8080. SQLite uses `apps/api/data/tracker.sqlite` by default when started with pnpm. Use `pnpm dev:web` or `pnpm dev:api` to run one app. The tracker reads `CRON_INTERVAL` from the root `.env` and evaluates it in UTC. Use `pnpm build` and `pnpm lint` to check both packages.
 
-```
-yt-trend-tracker/
-├── apps/
-│   ├── api/                          # NestJS Backend
-│   │   └── src/
-│   │       ├── supabase/             # Supabase client module (DI)
-│   │       ├── youtube/              # YouTube API service
-│   │       └── tracker/              # Cron job + VPH calculation
-│   └── web/                          # Next.js Frontend
-│       └── src/
-│           ├── app/                  # App Router (SSR + ISR)
-│           ├── components/
-│           │   ├── leaderboard/      # Leaderboard cards & list
-│           │   └── ui/               # Shadcn/ui v4 components
-│           ├── lib/supabase/         # Server + Browser clients
-│           └── types/                # TypeScript interfaces
-├── supabase/
-│   └── migrations/                   # SQL migrations (run in order)
-├── .env.example
-├── render.yaml                       # Render.com deploy config (API only)
-├── pnpm-workspace.yaml
-└── README.md
+## Set up a Supabase database
+
+For a new managed Supabase database, use the Supabase CLI:
+
+```sh
+supabase login
+supabase link --project-ref YOUR_PROJECT_REF
+supabase db push
 ```
 
-## How It Works
+Without the CLI, run the files in [supabase/migrations](supabase/migrations) in filename order in the Supabase SQL Editor, starting with `001_initial_schema.sql`. For an existing database, run only the missing migrations. If you used the SQL Editor previously, keep using it for that project or [reconcile its migration history](https://supabase.com/docs/guides/deployment/database-migrations) before running `db push`.
 
-### VPH (Views Per Hour)
+## Deploy on Vercel and Render
 
-Measures how fast a video is gaining views right now:
+This split deployment uses Supabase. Use the same project for both services.
 
-```
-VPH = (currentViews - historicalViews) / hoursDifference
-```
+1. **Vercel dashboard.** Import the repo, set Root Directory to `apps/web`, select the Next.js preset and Node.js 24, and use the default install and build commands. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in Vercel. Optionally set `NEXT_PUBLIC_APP_TITLE` and `NEXT_PUBLIC_APP_DESCRIPTION`.
+2. **Render tracker.** Create a Blueprint from [render.yaml](render.yaml). Supply `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `YOUTUBE_API_KEY`, and `TARGET_CHANNEL_IDS`. The Blueprint sets `TRACKER_SCHEDULE=external` and generates `TRACKER_TRIGGER_TOKEN`. For an existing Render service, set both variables in its Environment settings and update any existing scheduler to send the token.
+3. **Scheduler.** Schedule an HTTPS `POST` to `https://YOUR-TRACKER.onrender.com/cron/track` every two hours, with `Authorization: Bearer YOUR_TRACKER_TRIGGER_TOKEN`. Set an HTTP timeout that covers Render's cold start plus the tracking run. Render Free can [take about a minute to wake after idle](https://render.com/docs/free#spinning-down-on-idle).
 
-### Acceleration
+Test the scheduler with one run. A `200` carries a `success` or `partial` result with the snapshot count. A `503` means the cycle wrote no snapshots; a `409` means a cycle is already running. The trigger returns `404` with no token configured and `401` for missing or incorrect credentials. Check `GET /cron/status` and the logs for the last result.
 
-Tracks whether a video's momentum is increasing or decreasing:
+### Use Supabase Cron as the scheduler
 
-```
-Acceleration = VPH(today) - VPH(yesterday)
-```
-
-- Positive acceleration = video is gaining steam
-- Negative acceleration = video is slowing down
-
-### The Pipeline
-
-- Every 2 hours, the NestJS cron fetches the latest view counts from YouTube
-- Each fetch creates a **snapshot** in `video_snapshots`
-- VPH is calculated by comparing the latest snapshot vs the one from ~2 hours ago
-- Once per day, `vph_yesterday` is stored and `acceleration` is computed
-- The cron also runs immediately on app bootstrap and exposes `POST /cron/track` for external triggers
-
-## Database Schema
-
-| Table | Key Columns |
-|-------|-------------|
-| `channels` | `id`, `name`, `custom_url`, `avatar_url`, `created_at` |
-| `videos` | `id`, `channel_id`, `title`, `thumbnail_url`, `published_at`, `view_count`, `vph`, `vph_yesterday`, `acceleration`, `is_short`, `is_live`, `tags`, `updated_at` |
-| `video_snapshots` | `id`, `video_id`, `view_count`, `tracked_at` |
-
-## Multi-Channel Support
-
-`TARGET_CHANNEL_IDS` accepts comma-separated channel IDs, YouTube URLs, or `@handles`:
-
-```env
-TARGET_CHANNEL_IDS="UCxxxxxx,@handle,https://www.youtube.com/@channelname"
-```
-
-The dashboard includes a channel filter so you can view trending videos per channel or across all channels.
-
-## Deployment (Free Tier Architecture)
-
-To host this project completely for free and ensure the background cron jobs run reliably, separate the frontend and backend deployments.
-
-**Why not deploy the API on Vercel?**
-Vercel's Hobby (Free) tier has a 10-second Serverless Function timeout and limits Cron Jobs to 1 execution per day. The YouTube tracking process typically takes ~15-20 seconds and needs to run every 2 hours, which will cause timeouts and fail on Vercel's free tier.
-
-### Recommended Setup
-
-1. **Frontend (`apps/web`)** 🌐
-   - Deploy on **Vercel**
-   - Ideal for Next.js, handles SSR seamlessly.
-
-2. **Backend (`apps/api`)** ⚙️
-   - Deploy on **Render.com** (Web Service) or **Railway** / **Koyeb**
-   - *Note on Render's Free Tier*: The server sleeps after 15 minutes of inactivity. When it sleeps, internal NestJS cron jobs stop working.
-
-3. **Database & Cron Trigger** 🐘
-   - Use **Supabase** (PostgreSQL)
-   - Supabase has built-in Cron Jobs via the `pg_cron` and `pg_net` extensions, which can wake up your Render API and trigger the tracking cycle asynchronously.
-
-### Setting up Supabase Cron to Trigger the API
-
-Since the API exposes a `POST /cron/track` endpoint, you can schedule Supabase to hit this endpoint. Run the following in your Supabase SQL Editor:
+In Supabase, open [Vault](https://supabase.com/docs/guides/database/vault) and create two secrets named `tracker_url` (the Render URL without a trailing slash) and `tracker_token` (the Render trigger token). Enable `pg_cron` and `pg_net` in SQL Editor, then schedule the request with the SQL below.
 
 ```sql
--- 1. Enable required extensions
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 CREATE EXTENSION IF NOT EXISTS pg_net;
 
--- 2. Schedule the HTTP trigger (e.g., every 2 hours)
 SELECT cron.schedule(
   'trigger-youtube-tracker',
   '0 */2 * * *',
-  $$
+  $job$
     SELECT net.http_post(
-      url := 'https://<your-api-url>/cron/track',
-      headers := '{"Content-Type": "application/json"}'::jsonb
+      url := (SELECT decrypted_secret FROM vault.decrypted_secrets
+              WHERE name = 'tracker_url') || '/cron/track',
+      headers := jsonb_build_object(
+        'Content-Type', 'application/json',
+        'Authorization', 'Bearer ' ||
+          (SELECT decrypted_secret FROM vault.decrypted_secrets
+           WHERE name = 'tracker_token')
+      ),
+      timeout_milliseconds := 180000
     );
-  $$
+  $job$
 );
 ```
 
-*This guarantees the tracking process runs perfectly on schedule, bypassing any 10-second timeout limits while waking up your backend if it was asleep.*
+The cron run queues the HTTP request. Check the HTTP result separately in `net._http_response` and confirm the tracker reports written snapshots. Adjust the timeout if your cold start and tracking run take longer. On an always-on host, you can instead set `TRACKER_SCHEDULE=internal` and let the tracker run on startup and on its own schedule.
 
-## Tech Stack
+## How tracking works
 
-| Technology | Version | Purpose |
-|------------|---------|---------|
-| Next.js | 16 | SSR Dashboard (App Router) |
-| NestJS | 11 | Cron Worker + REST API |
-| Supabase | Latest | PostgreSQL + Auth + RLS |
-| Tailwind CSS | 4 | Styling |
-| Shadcn/ui | 4 | UI Components (`base-nova` theme) |
-| Recharts | 3 | Data Visualization |
-| Framer Motion | 12 | Animations |
-| Lucide React | 1 | Icons |
-| pnpm | 10 | Package Manager |
+- Each successful fetch records a view-count snapshot.
+- VPH is the change in view count divided by elapsed hours, using the most recent snapshot from at least two hours ago as the baseline.
+- Acceleration is the difference between current VPH and the average hourly change measured against a snapshot from at least 24 hours ago.
 
-## License
-
-MIT © 2024
+[MIT License](LICENSE)

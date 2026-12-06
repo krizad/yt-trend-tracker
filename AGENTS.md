@@ -25,32 +25,31 @@ The `api` package exposes both `start:dev` and its `dev` alias (`nest start --wa
 
 - `apps/web` loads it via `dotenv-cli -e ../../.env` (see `apps/web/package.json` scripts).
 - `apps/api` loads it via NestJS `ConfigModule` with `envFilePath: ['.env', '../../.env']`.
-- Both `SUPABASE_SERVICE_ROLE_KEY` (API, write) and `SUPABASE_ANON_KEY`/`NEXT_PUBLIC_SUPABASE_ANON_KEY` (web, read) are required.
+- `DATABASE_PROVIDER` selects `sqlite`, `postgres`, or `supabase`. Compose uses `TRACKER_API_URL` to point the dashboard at the tracker on its private network.
 - `TARGET_CHANNEL_IDS` accepts comma-separated values: channel IDs (`UC...`), YouTube URLs, or `@handles`.
 - App configuration uses `NEXT_PUBLIC_APP_TITLE` and `NEXT_PUBLIC_APP_DESCRIPTION` to set the branding for the project.
 
 ## Database & Migrations
 
-Supabase (managed PostgreSQL). No ORM — both apps use `@supabase/supabase-js` directly.
+SQLite is the default on new installs and uses a Compose volume. PostgreSQL runs through the optional `postgres` Compose profile or connects using `DATABASE_URL`. Both use the SQL schema in `apps/api/src/database/sql-tracking-store.ts` and create tracker tables at startup. Supabase deployments use the files in `supabase/migrations/` instead.
 
-**Migrations** are in `supabase/migrations/` and must be run in the Supabase SQL Editor. There is no migration tooling in the repo.
-
-**Types are duplicated** — `apps/api/src/supabase/supabase.types.ts` and `apps/web/src/types/database.ts` each define their own `Channel`, `Video`, `VideoSnapshot` interfaces. Any schema change requires updating both files (the web version may have more fields reflecting newer migrations).
+Keep the API dashboard response types in `apps/api/src/database/tracking-store.ts` aligned with the web types in `apps/web/src/types/database.ts`.
 
 ## Architecture
 
 ```text
-YouTube API v3 → NestJS (cron every 2h, service_role key) → Supabase → Next.js (SSR + ISR, anon key)
+YouTube API v3 → NestJS tracker → SQLite, PostgreSQL, or Supabase
+Next.js dashboard → NestJS dashboard API → selected database
 ```
 
-- **API** (`apps/api`): NestJS 11, port 8080. Fetches video stats, records snapshots, computes `VPH = (currentViews - historicalViews) / hoursDifference`. Cron runs immediately on bootstrap in addition to the schedule. Exposes `POST /cron/track` for external triggers.
-- **Web** (`apps/web`): Next.js 16 App Router, port 3000. SSR leaderboard with `export const revalidate = 300` (5-min ISR). Supabase clients: `lib/supabase/server.ts` (server components) and `lib/supabase/client.ts` (browser).
+- **API** (`apps/api`): NestJS 11, port 8080. Collects snapshots and computes VPH. Internal scheduling runs on startup and on the UTC cron. External scheduling uses token-protected `POST /cron/track`. `GET /cron/status` reports the latest cycle for the running instance.
+- **Web** (`apps/web`): Next.js 16 App Router, port 3000. The server renders the leaderboard and serves the snapshot history route. Standalone Vercel deployments with Supabase public env still read Supabase directly on the web server.
 
 ## Security
 
-- API uses `SUPABASE_SERVICE_ROLE_KEY` (bypasses RLS, full write access).
-- Web uses `SUPABASE_ANON_KEY` (RLS-enforced, read-only on public tables).
-- Never commit `.env`. The `.env.example` shows the required variables.
+- Compose publishes the dashboard only. Keep database credentials in the Tracker environment.
+- Legacy Supabase web deployments use `NEXT_PUBLIC_SUPABASE_ANON_KEY` with read-only RLS access.
+- Never commit `.env`. The `.env.example` documents the settings.
 
 ## Conventions
 
@@ -58,7 +57,7 @@ YouTube API v3 → NestJS (cron every 2h, service_role key) → Supabase → Nex
 - **Linting**: ESLint flat config. API uses `typescript-eslint`; web uses `eslint-config-next` with `core-web-vitals` + TypeScript presets.
 - **No shared packages** — each app has independent tsconfig, ESLint, and type definitions.
 - **No CI/CD** — no GitHub Actions, no pre-commit hooks.
-- **No tests written yet** — Jest is configured for the API but no `*.spec.ts` files exist. Web has no test framework.
+- **Tests** — API end-to-end tests cover tracker setup and the HTTP trigger with mocked external services. There are no API unit specs or web test framework.
 - **render.yaml** at root deploys the API to Render.com.
 
 ## Quirks
