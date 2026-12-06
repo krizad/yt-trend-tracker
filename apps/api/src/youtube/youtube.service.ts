@@ -175,7 +175,9 @@ export class YouTubeService {
         iterations++;
 
         // Step 1: Get video IDs from uploads playlist
-        const playlistRes = await this.yt.playlistItems.list({
+        const playlistRes: {
+          data: youtube_v3.Schema$PlaylistItemListResponse;
+        } = await this.yt.playlistItems.list({
           part: ['contentDetails'],
           playlistId: uploadsPlaylistId,
           maxResults: 50, // Max allowed per page by YouTube API

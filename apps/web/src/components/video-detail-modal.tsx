@@ -16,7 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { createClient } from '@/lib/supabase/client';
 import type { VideoSnapshot, VideoWithChannel } from '@/types/database';
 
 interface VideoDetailModalProps {
@@ -40,29 +39,24 @@ function ViewHistory({ videoId }: { videoId: string }) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
     async function load() {
       try {
-        const { data, error } = await createClient()
-          .from('video_snapshots')
-          .select('view_count, tracked_at')
-          .eq('video_id', videoId)
-          .order('tracked_at', { ascending: false })
-          .limit(100);
-
-        if (!cancelled) {
-          if (error) setFailed(true);
-          else setSnapshots((data ?? []).reverse());
-        }
+        const response = await fetch(
+          `/api/videos/${encodeURIComponent(videoId)}/snapshots`,
+          { signal: controller.signal },
+        );
+        if (!response.ok) throw new Error('Could not load video snapshots');
+        const data: Pick<VideoSnapshot, 'view_count' | 'tracked_at'>[] =
+          await response.json();
+        if (!controller.signal.aborted) setSnapshots(data);
       } catch {
-        if (!cancelled) setFailed(true);
+        if (!controller.signal.aborted) setFailed(true);
       }
     }
 
     void load();
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [videoId]);
 
   return (

@@ -32,3 +32,10 @@ pnpm-debug.log*
 
 # Turbo
 .turbo/
+
+# Supabase local CLI metadata
+supabase/.temp/
+
+# Local SQLite database
+/apps/api/data/
+/data/

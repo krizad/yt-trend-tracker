@@ -1,24 +1,48 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { SupabaseClient } from '@supabase/supabase-js';
-import { SUPABASE_CLIENT } from '../supabase/supabase.module';
+import { TrackingStore, type Snapshot } from '../database/tracking-store';
 import { YouTubeService } from '../youtube/youtube.service';
+
+function viewsPerHour(current: Snapshot, previous: Snapshot) {
+  const hours =
+    (Date.parse(current.tracked_at) - Date.parse(previous.tracked_at)) /
+    3_600_000;
+  if (hours <= 0) return 0;
+  return (
+    Math.round(((current.view_count - previous.view_count) / hours) * 100) / 100
+  );
+}
+
+export interface TrackingResult {
+  status: 'success' | 'partial' | 'failed';
+  finishedAt: string;
+  durationMs: number;
+  snapshotsWritten: number;
+  channelsFailed: number;
+}
 
 @Injectable()
 export class TrackerService {
   private readonly logger = new Logger(TrackerService.name);
   private readonly channelInputs: string[];
+  private running = false;
+  private lastRun: TrackingResult | null = null;
+  private lastSuccessfulAt: string | null = null;
 
   constructor(
-    @Inject(SUPABASE_CLIENT) private readonly supabase: SupabaseClient,
+    private readonly store: TrackingStore,
     private readonly youtubeService: YouTubeService,
     private readonly configService: ConfigService,
   ) {
     const raw = this.configService.get<string>('TARGET_CHANNEL_IDS', '');
-    this.channelInputs = raw
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    this.channelInputs = [
+      ...new Set(
+        raw
+          .split(',')
+          .map((input) => input.trim())
+          .filter(Boolean),
+      ),
+    ];
 
     if (this.channelInputs.length === 0) {
       this.logger.warn(
@@ -31,32 +55,68 @@ export class TrackerService {
     }
   }
 
-  /**
-   * Main tracking cycle — called by the cron job
-   * Loops through all configured channels
-   */
-  async runTrackingCycle(): Promise<void> {
-    this.logger.log(
-      `🔄 Starting tracking cycle for ${this.channelInputs.length} channel(s)...`,
-    );
+  getStatus() {
+    return {
+      running: this.running,
+      channelsConfigured: this.channelInputs.length,
+      lastRun: this.lastRun,
+      lastSuccessfulAt: this.lastSuccessfulAt,
+    };
+  }
 
-    for (const input of this.channelInputs) {
-      try {
-        // Resolve URL/handle/@username to actual channel ID
-        const channelId = await this.youtubeService.resolveChannelId(input);
-
-        if (!channelId) {
-          this.logger.warn(`⚠️ Could not resolve: "${input}" — skipping`);
-          continue;
-        }
-
-        await this.trackChannel(channelId);
-      } catch (error) {
-        this.logger.error(`Failed to track channel: ${input}`, error);
-      }
+  async runTrackingCycle(): Promise<TrackingResult | null> {
+    if (this.running) {
+      return null;
     }
 
-    this.logger.log('✅ Tracking cycle complete.');
+    this.running = true;
+    const start = Date.now();
+
+    try {
+      let snapshotsWritten = 0;
+      let channelsFailed = 0;
+      for (const input of this.channelInputs) {
+        try {
+          const channelId = await this.youtubeService.resolveChannelId(input);
+          if (!channelId) {
+            throw new Error('Could not resolve channel');
+          }
+
+          const result = await this.trackChannel(channelId);
+          snapshotsWritten += result.snapshotsWritten;
+          if (!result.complete) {
+            channelsFailed++;
+          }
+        } catch (error) {
+          channelsFailed++;
+          this.logger.error(`Failed to track channel: ${input}`, error);
+        }
+      }
+
+      let status: TrackingResult['status'] = 'success';
+      if (snapshotsWritten === 0) {
+        status = 'failed';
+      } else if (channelsFailed > 0) {
+        status = 'partial';
+      }
+
+      this.lastRun = {
+        status,
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - start,
+        snapshotsWritten,
+        channelsFailed,
+      };
+      if (status === 'success') {
+        this.lastSuccessfulAt = this.lastRun.finishedAt;
+        this.logger.log(JSON.stringify(this.lastRun));
+      } else {
+        this.logger.warn(JSON.stringify(this.lastRun));
+      }
+      return this.lastRun;
+    } finally {
+      this.running = false;
+    }
   }
 
   /**
@@ -66,33 +126,16 @@ export class TrackerService {
    * 3. Take view count snapshots → insert to video_snapshots table
    * 4. Calculate VPH → update videos table
    */
-  private async trackChannel(channelId: string): Promise<void> {
+  private async trackChannel(channelId: string) {
     this.logger.log(`📡 Tracking channel: ${channelId}`);
 
     // Step 1: Get channel info from YouTube
     const channelInfo = await this.youtubeService.getChannelInfo(channelId);
     if (!channelInfo) {
-      this.logger.warn(`Skipping channel ${channelId} — not found on YouTube`);
-      return;
+      throw new Error(`Channel ${channelId} not found on YouTube`);
     }
 
-    // Upsert channel
-    const { error: channelError } = await this.supabase.from('channels').upsert(
-      {
-        id: channelInfo.id,
-        name: channelInfo.name,
-        custom_url: channelInfo.customUrl,
-        avatar_url: channelInfo.avatarUrl,
-      },
-      { onConflict: 'id' },
-    );
-
-    if (channelError) {
-      this.logger.error(`Failed to upsert channel: ${channelId}`, channelError);
-      return;
-    }
-
-    // Step 2: Get latest videos from uploads playlist
+    await this.store.saveChannel(channelInfo);
     const videos = await this.youtubeService.getLatestVideos(
       channelInfo.uploadsPlaylistId,
       50,
@@ -102,47 +145,21 @@ export class TrackerService {
       `📹 Found ${videos.length} videos for channel: ${channelInfo.name}`,
     );
 
-    // Step 3: Upsert videos & take snapshots
+    const recordedVideoIds: string[] = [];
     for (const video of videos) {
-      // Upsert video (don't overwrite VPH here — that's done in step 4)
-      const { error: videoError } = await this.supabase.from('videos').upsert(
-        {
-          id: video.id,
-          channel_id: channelInfo.id,
-          title: video.title,
-          thumbnail_url: video.thumbnailUrl,
-          published_at: video.publishedAt,
-          view_count: video.viewCount,
-          is_short: video.isShort,
-          is_live: video.isLive,
-          tags: video.tags,
-        },
-        { onConflict: 'id', ignoreDuplicates: false },
-      );
-
-      if (videoError) {
-        this.logger.error(`Failed to upsert video: ${video.id}`, videoError);
-        continue;
-      }
-
-      // Insert snapshot
-      const { error: snapshotError } = await this.supabase
-        .from('video_snapshots')
-        .insert({
-          video_id: video.id,
-          view_count: video.viewCount,
-        });
-
-      if (snapshotError) {
-        this.logger.error(
-          `Failed to insert snapshot for video: ${video.id}`,
-          snapshotError,
-        );
+      try {
+        await this.store.recordVideo(channelId, video);
+        recordedVideoIds.push(video.id);
+      } catch (error) {
+        this.logger.error(`Failed to record video: ${video.id}`, error);
       }
     }
 
-    // Step 4: Calculate VPH for each video
-    await this.calculateVPH(videos.map((v) => v.id));
+    const metricsComplete = await this.calculateVPH(recordedVideoIds);
+    return {
+      snapshotsWritten: recordedVideoIds.length,
+      complete: recordedVideoIds.length === videos.length && metricsComplete,
+    };
   }
 
   /**
@@ -151,95 +168,33 @@ export class TrackerService {
    *
    * "Previous" is the snapshot closest to 2 hours ago.
    */
-  private async calculateVPH(videoIds: string[]): Promise<void> {
-    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  private async calculateVPH(videoIds: string[]): Promise<boolean> {
+    let complete = true;
+    const now = Date.now();
+    const twoHoursAgo = new Date(now - 2 * 3_600_000).toISOString();
+    const yesterday = new Date(now - 24 * 3_600_000).toISOString();
 
     for (const videoId of videoIds) {
       try {
-        // Get the latest snapshot (just inserted)
-        const { data: latestSnapshot } = await this.supabase
-          .from('video_snapshots')
-          .select('view_count, tracked_at')
-          .eq('video_id', videoId)
-          .order('tracked_at', { ascending: false })
-          .limit(1)
-          .single();
+        const latest = await this.store.findSnapshot(videoId);
+        const previous = await this.store.findSnapshot(videoId, twoHoursAgo);
+        if (!latest || !previous) continue;
 
-        // Get the snapshot closest to 2 hours ago
-        const { data: previousSnapshot } = await this.supabase
-          .from('video_snapshots')
-          .select('view_count, tracked_at')
-          .eq('video_id', videoId)
-          .lte('tracked_at', twoHoursAgo)
-          .order('tracked_at', { ascending: false })
-          .limit(1)
-          .single();
-
-        if (!latestSnapshot || !previousSnapshot) {
-          // Not enough data to calculate VPH yet (need at least 2 snapshots)
-          continue;
-        }
-
-        const viewDiff =
-          latestSnapshot.view_count - previousSnapshot.view_count;
-        const timeDiffMs =
-          new Date(latestSnapshot.tracked_at).getTime() -
-          new Date(previousSnapshot.tracked_at).getTime();
-        const hoursDiff = timeDiffMs / (1000 * 60 * 60);
-
-        if (hoursDiff <= 0) continue;
-
-        const vph = Math.round((viewDiff / hoursDiff) * 100) / 100;
-
-        // Calculate VPH Yesterday and Acceleration
-        let vphYesterday = 0;
-        const twentyFourHoursAgo = new Date(
-          Date.now() - 24 * 60 * 60 * 1000,
-        ).toISOString();
-
-        const { data: yesterdaySnapshot } = await this.supabase
-          .from('video_snapshots')
-          .select('view_count, tracked_at')
-          .eq('video_id', videoId)
-          .lte('tracked_at', twentyFourHoursAgo)
-          .order('tracked_at', { ascending: false })
-          .limit(1)
-          .single();
-
-        if (yesterdaySnapshot) {
-          const viewDiff24h =
-            latestSnapshot.view_count - yesterdaySnapshot.view_count;
-          const timeDiff24hMs =
-            new Date(latestSnapshot.tracked_at).getTime() -
-            new Date(yesterdaySnapshot.tracked_at).getTime();
-          const hoursDiff24h = timeDiff24hMs / (1000 * 60 * 60);
-
-          if (hoursDiff24h > 0) {
-            vphYesterday = Math.round((viewDiff24h / hoursDiff24h) * 100) / 100;
-          }
-        }
-
+        const vph = viewsPerHour(latest, previous);
+        const older = await this.store.findSnapshot(videoId, yesterday);
+        const vphYesterday = older ? viewsPerHour(latest, older) : 0;
         const acceleration = Math.round((vph - vphYesterday) * 100) / 100;
-
-        // Update VPH in videos table
-        const { error: updateError } = await this.supabase
-          .from('videos')
-          .update({
-            vph: Math.max(0, vph),
-            vph_yesterday: Math.max(0, vphYesterday),
-            acceleration: acceleration,
-          })
-          .eq('id', videoId);
-
-        if (updateError) {
-          this.logger.error(
-            `Failed to update VPH for video: ${videoId}`,
-            updateError,
-          );
-        }
+        await this.store.saveMetrics(
+          videoId,
+          Math.max(0, vph),
+          Math.max(0, vphYesterday),
+          acceleration,
+        );
       } catch (error) {
+        complete = false;
         this.logger.error(`Error calculating VPH for video: ${videoId}`, error);
       }
     }
+    return complete;
   }
 }

@@ -1,13 +1,33 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "ui": "tui",
+  "globalDependencies": [".env"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "env": ["NEXT_PUBLIC_*", "NEXT_OUTPUT_STANDALONE", "SUPABASE_URL"],
       "outputs": [".next/**", "!.next/cache/**", "dist/**"]
     },
     "dev": {
       "cache": false,
+      "passThroughEnv": [
+        "PORT",
+        "TRACKER_API_URL",
+        "DATABASE_PROVIDER",
+        "DATABASE_URL",
+        "SQLITE_PATH",
+        "PGHOST",
+        "PGUSER",
+        "PGDATABASE",
+        "PGPASSWORD",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "YOUTUBE_API_KEY",
+        "TARGET_CHANNEL_IDS",
+        "TRACKER_SCHEDULE",
+        "TRACKER_TRIGGER_TOKEN",
+        "CRON_INTERVAL"
+      ],
       "persistent": true
     },
     "lint": {},

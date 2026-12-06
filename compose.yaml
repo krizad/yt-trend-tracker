@@ -1,0 +1,76 @@
+services:
+  web:
+    build:
+      context: .
+      target: web
+      args:
+        NEXT_PUBLIC_APP_TITLE: ${NEXT_PUBLIC_APP_TITLE:-}
+        NEXT_PUBLIC_APP_DESCRIPTION: ${NEXT_PUBLIC_APP_DESCRIPTION:-}
+    environment:
+      TRACKER_API_URL: http://tracker:8080
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    restart: unless-stopped
+    depends_on:
+      tracker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  tracker:
+    build:
+      context: .
+      target: api
+    environment:
+      DATABASE_PROVIDER: ${DATABASE_PROVIDER:-}
+      SQLITE_PATH: /data/tracker.sqlite
+      DATABASE_URL: ${DATABASE_URL:-}
+      PGHOST: postgres
+      PGUSER: tracker
+      PGDATABASE: tracker
+      PGPASSWORD: ${POSTGRES_PASSWORD:-}
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:?Set YOUTUBE_API_KEY in .env}
+      TARGET_CHANNEL_IDS: ${TARGET_CHANNEL_IDS:?Set TARGET_CHANNEL_IDS in .env}
+      TRACKER_SCHEDULE: ${TRACKER_SCHEDULE:-internal}
+      TRACKER_TRIGGER_TOKEN: ${TRACKER_TRIGGER_TOKEN:-}
+      CRON_INTERVAL: ${CRON_INTERVAL:-0 */2 * * *}
+    volumes:
+      - tracker_data:/data
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  postgres:
+    image: postgres:17-bookworm
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_USER: tracker
+      POSTGRES_DB: tracker
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U tracker -d tracker"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  tracker_data:
+  postgres_data:

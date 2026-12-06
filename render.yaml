@@ -1,30 +1,24 @@
 services:
-  # -------------------------
-  # 1. API Service (NestJS)
-  # -------------------------
   - type: web
     name: yt-trend-api
     runtime: node
     plan: free
-    # ชี้ไปยัง Root ของ Monorepo เพราะเราใช้ pnpm workspace
     rootDir: .
-    # คำสั่ง Build: ใช้ npx เรียก pnpm แบบไม่ต้องติดตั้งแบบ Global
-    buildCommand: npx pnpm install && npx pnpm build:api
-    # คำสั่ง Start: รัน production build ของ api
-    startCommand: node apps/api/dist/main
+    buildCommand: npx --yes pnpm@10.33.0 install --frozen-lockfile && npx --yes pnpm@10.33.0 --filter api build
+    startCommand: node apps/api/dist/main.js
+    healthCheckPath: /health
     envVars:
-      - key: PORT
-        value: 10000
+      - key: DATABASE_PROVIDER
+        value: supabase
+      - key: TRACKER_SCHEDULE
+        value: external
+      - key: TRACKER_TRIGGER_TOKEN
+        generateValue: true
       - key: YOUTUBE_API_KEY
         sync: false
       - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: TARGET_CHANNEL_IDS
         sync: false
-      - key: CRON_INTERVAL
-        sync: false
-

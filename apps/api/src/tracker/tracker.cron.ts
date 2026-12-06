@@ -1,38 +1,63 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { ConfigService } from '@nestjs/config';
+import { CronExpression, SchedulerRegistry } from '@nestjs/schedule';
+import { CronJob } from 'cron';
 import { TrackerService } from './tracker.service';
 
 @Injectable()
 export class TrackerCron implements OnApplicationBootstrap {
   private readonly logger = new Logger(TrackerCron.name);
 
-  constructor(private readonly trackerService: TrackerService) {}
+  constructor(
+    private readonly trackerService: TrackerService,
+    private readonly config: ConfigService,
+    private readonly scheduler: SchedulerRegistry,
+  ) {}
 
   onApplicationBootstrap() {
-    this.logger.log('🚀 Application started — running initial tracking cycle');
-    // Run initial cycle in the background without blocking app bootstrap
+    const mode =
+      this.config.get<string>('TRACKER_SCHEDULE')?.trim() || 'internal';
+    if (mode === 'external') {
+      if (!this.config.get<string>('TRACKER_TRIGGER_TOKEN')?.trim()) {
+        throw new Error('External tracking requires TRACKER_TRIGGER_TOKEN');
+      }
+      this.logger.log('Using external tracking scheduler');
+      return;
+    }
+    if (mode !== 'internal') {
+      throw new Error('TRACKER_SCHEDULE must be internal or external');
+    }
+
+    const expression =
+      this.config.get<string>('CRON_INTERVAL')?.trim() ||
+      CronExpression.EVERY_2_HOURS;
+    let job: CronJob;
+    try {
+      job = CronJob.from({
+        cronTime: expression,
+        timeZone: 'UTC',
+        onTick: () => this.handleCron(),
+      });
+    } catch {
+      throw new Error(
+        'Invalid CRON_INTERVAL. Use a valid cron expression (UTC).',
+      );
+    }
+    this.scheduler.addCronJob('youtube-tracker', job);
+    job.start();
+    this.logger.log(`Tracking scheduled in UTC: ${expression}`);
     void this.handleCron();
   }
 
-  /**
-   * Run tracking cycle on a schedule.
-   * Default: every 2 hours (configurable via environment).
-   *
-   * Note: @Cron decorator requires a static expression at compile time.
-   * For dynamic scheduling, we use the default and allow override via
-   * CRON_INTERVAL env var in a production scheduler (e.g., Railway Cron).
-   */
-  @Cron(process.env.CRON_INTERVAL || CronExpression.EVERY_2_HOURS)
-  async handleCron(): Promise<void> {
-    this.logger.log('⏰ Cron triggered — starting tracking cycle');
-    const startTime = Date.now();
-
+  private async handleCron() {
     try {
-      await this.trackerService.runTrackingCycle();
-      const duration = ((Date.now() - startTime) / 1000).toFixed(1);
-      this.logger.log(`⏱️ Tracking cycle completed in ${duration}s`);
+      if (!(await this.trackerService.runTrackingCycle())) {
+        this.logger.warn(
+          'Skipped scheduled tracking because a cycle is active',
+        );
+      }
     } catch (error) {
-      this.logger.error('💥 Tracking cycle failed', error);
+      this.logger.error('Tracking cycle failed', error);
     }
   }
 }

@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/.next
+**/.turbo
+**/dist
+**/.env*
+**/*.tsbuildinfo
+
+apps/api/data
+data
+
+.pnpm-store

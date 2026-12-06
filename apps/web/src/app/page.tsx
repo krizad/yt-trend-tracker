@@ -1,6 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
-import { createClient } from '@/lib/supabase/server';
+import { getLeaderboard } from '@/lib/tracker-data';
 import { LeaderboardList } from '@/components/leaderboard/leaderboard-list';
 import { DateRangeFilter } from '@/components/leaderboard/date-range-filter';
 import {
@@ -8,9 +8,6 @@ import {
   leaderboardUrl,
   presetRange,
 } from '@/components/leaderboard/filters';
-import type { VideoSnapshot, VideoWithChannel } from '@/types/database';
-
-const PAGE_SIZE = 50;
 
 const dateTime = new Intl.DateTimeFormat('th-TH', {
   dateStyle: 'medium',
@@ -23,10 +20,6 @@ function parseDateParam(value: string | string[] | undefined) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
-
-type LeaderboardVideo = VideoWithChannel & {
-  video_snapshots: Pick<VideoSnapshot, 'view_count' | 'tracked_at'>[];
-};
 
 export default async function HomePage({
   searchParams,
@@ -45,47 +38,18 @@ export default async function HomePage({
   const dateRange = hasValidRange ? { from: candidateFrom, to } : defaultRange;
   const customRange = hasValidRange && !!(fromParam || toParam);
   const channel = typeof params.channel === 'string' ? params.channel : '';
-  const supabase = await createClient();
-
-  let videoQuery = supabase
-    .from('videos')
-    .select('*, channels(*), video_snapshots(view_count, tracked_at)')
-    .eq('is_short', false)
-    .eq('is_live', false)
-    .gte('published_at', dateRange.from)
-    .lte('published_at', dateRange.to)
-    .order('vph', { ascending: false, nullsFirst: false })
-    .order('view_count', { ascending: false, nullsFirst: false })
-    .order('id')
-    .order('tracked_at', {
-      ascending: false,
-      referencedTable: 'video_snapshots',
-    })
-    .limit(1, { referencedTable: 'video_snapshots' })
-    .limit(PAGE_SIZE);
-
-  if (channel) videoQuery = videoQuery.eq('channel_id', channel);
-
-  const [videoResult, channelResult] = await Promise.all([
-    videoQuery,
-    supabase.from('channels').select('id, name').order('name'),
-  ]);
-
-  const videos = ((videoResult.data ?? []) as LeaderboardVideo[]).map(
-    ({ video_snapshots: [snapshot], ...video }) => ({
-      ...video,
-      view_count: snapshot?.view_count ?? video.view_count,
-      updated_at: snapshot?.tracked_at,
-    }),
-  );
-  const channels = channelResult.data ?? [];
+  const result = await getLeaderboard(dateRange, channel).catch((error) => {
+    console.error('Could not load leaderboard', error);
+    return null;
+  });
+  const { videos, channels } = result ?? { videos: [], channels: [] };
   const latestUpdate = new Date(
     Math.max(
       ...videos.map((video) => Date.parse(video.updated_at ?? '') || 0),
       0,
     ),
   );
-  const failed = !!(videoResult.error || channelResult.error);
+  const failed = !result;
   const title = process.env.NEXT_PUBLIC_APP_TITLE || 'YT Trend Tracker';
 
   return (
@@ -120,6 +84,7 @@ export default async function HomePage({
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
           เรียงตามยอดวิวที่เพิ่มขึ้นเฉลี่ยต่อชั่วโมง (VPH)
+          วิดีโอที่เพิ่งเริ่มติดตามต้องมีข้อมูลย้อนหลังอย่างน้อย 2 ชั่วโมง
         </p>
 
         <DateRangeFilter
