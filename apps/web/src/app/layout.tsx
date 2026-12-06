@@ -10,9 +10,12 @@ const prompt = Prompt({
 });
 
 export const metadata: Metadata = {
-  title: process.env.NEXT_PUBLIC_APP_TITLE || 'YT Trend Tracker — Views Per Hour Leaderboard',
+  title:
+    process.env.NEXT_PUBLIC_APP_TITLE ||
+    'YT Trend Tracker — Views Per Hour Leaderboard',
   description:
-    process.env.NEXT_PUBLIC_APP_DESCRIPTION || 'Open-source YouTube trend tracker. See which videos are going viral right now with real-time Views Per Hour (VPH) analytics.',
+    process.env.NEXT_PUBLIC_APP_DESCRIPTION ||
+    'จัดอันดับวิดีโอจากช่อง YouTube ที่ติดตามตามยอดวิวที่เพิ่มขึ้นเฉลี่ยต่อชั่วโมง (VPH)',
   keywords: [
     'YouTube',
     'trend',
@@ -35,8 +38,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${prompt.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col bg-mesh">{children}</body>
+    <html lang="th" className={`${prompt.variable} h-full antialiased`}>
+      <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );
 }
